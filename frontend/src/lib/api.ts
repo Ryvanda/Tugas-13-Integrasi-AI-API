@@ -72,10 +72,11 @@ async function request<T>(
 
   if (!response.ok) {
     if (response.status === 429) {
-      throw new ApiError(
-        'Terlalu banyak percobaan login (HTTP 429). Tunggu 60 detik lalu coba kembali.',
-        429,
-      );
+      const serverMsg =
+        typeof data?.message === 'string'
+          ? data.message
+          : 'Terlalu banyak permintaan (HTTP 429). Tunggu 60 detik lalu coba kembali.';
+      throw new ApiError(serverMsg, 429);
     }
 
     if (response.status === 401 && !skipAuth && unauthorizedHandler) {
@@ -212,6 +213,41 @@ export const sampleRequestsApi = {
   remove(id: string) {
     return request<{ message: string }>(`/sample-requests/${id}`, {
       method: 'DELETE',
+    });
+  },
+};
+
+export interface AiNormalizedDraft {
+  buyerName: string;
+  companyName: string;
+  country: string;
+  buyerEmail: string;
+  whatsapp: string | null;
+  commodity: SpiceCommodity;
+  grade: string;
+  sampleWeightGrams: number;
+  estMonthlyVolumeKg: number | null;
+  courier: SampleCourier;
+  notes: string | null;
+}
+
+export interface AiParseSampleResponse {
+  draft: AiNormalizedDraft;
+  warnings: string[];
+  promptInjectionDetected: boolean;
+  fallbackApplied: boolean;
+  meta: {
+    provider: string;
+    model: string;
+    normalizedAt: string;
+  };
+}
+
+export const aiApi = {
+  parseSampleRequest(rawText: string) {
+    return request<AiParseSampleResponse>('/ai/parse-sample-request', {
+      method: 'POST',
+      body: JSON.stringify({ rawText }),
     });
   },
 };

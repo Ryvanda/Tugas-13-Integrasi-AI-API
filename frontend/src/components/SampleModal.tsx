@@ -1,5 +1,12 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { Loader2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  ShieldAlert,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   COMMODITY_META,
   COURIER_LABEL,
@@ -9,7 +16,12 @@ import {
   type SampleStatus,
   type SpiceCommodity,
 } from '../types';
-import { ApiError, type SampleRequestPayload } from '../lib/api';
+import {
+  aiApi,
+  ApiError,
+  type AiParseSampleResponse,
+  type SampleRequestPayload,
+} from '../lib/api';
 import { AlertBanner } from './AlertBanner';
 
 interface SampleModalProps {
@@ -29,6 +41,9 @@ const STATUSES: SampleStatus[] = [
   'APPROVED',
   'REJECTED',
 ];
+
+const EXAMPLE_BUYER_INQUIRY =
+  "Hi Ryco Spices team, I'm Elena Rostova from Nordic Spice Imports AB in Stockholm, Sweden. Please contact me at elena@nordicspice.se or WhatsApp +46 70 555 1920. We would like to request a 500g sample of Whole Mace Grade A shipped via DHL Express. Our estimated monthly demand is around 800 kg. Please include COA and EU aflatoxin report.";
 
 export function SampleModal({
   open,
@@ -54,18 +69,32 @@ export function SampleModal({
     null,
   );
 
+  // AI Assistant state (Human-in-the-loop: only populates draft, never auto-saves)
+  const [aiRawText, setAiRawText] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<{
+    message: string;
+    code?: string;
+  } | null>(null);
+  const [aiDraftResult, setAiDraftResult] =
+    useState<AiParseSampleResponse | null>(null);
+
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !saving) onClose();
+      if (e.key === 'Escape' && !saving && !aiLoading) onClose();
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, saving, onClose]);
+  }, [open, saving, aiLoading, onClose]);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setAiError(null);
+    setAiDraftResult(null);
+    setAiRawText('');
+
     if (editing) {
       setBuyerName(editing.buyerName);
       setCompanyName(editing.companyName);
@@ -112,6 +141,54 @@ export function SampleModal({
     }
   }
 
+  async function handleGenerateAiDraft() {
+    setAiError(null);
+    setAiDraftResult(null);
+
+    if (aiRawText.trim().length < 10) {
+      setAiError({
+        message:
+          'Tempelkan teks inquiry buyer minimal 10 karakter sebelum memanggil Asisten AI.',
+        code: 'VALIDASI',
+      });
+      return;
+    }
+
+    setAiLoading(true);
+    try {
+      const result = await aiApi.parseSampleRequest(aiRawText.trim());
+      const { draft } = result;
+
+      // Human-in-the-loop: HANYA mengisi state form sebagai draf, TIDAK memanggil API simpan database.
+      setBuyerName(draft.buyerName);
+      setCompanyName(draft.companyName);
+      setCountry(draft.country);
+      setBuyerEmail(draft.buyerEmail);
+      setWhatsapp(draft.whatsapp || '');
+      setCommodity(draft.commodity);
+      setGrade(draft.grade);
+      setSampleWeightGrams(String(draft.sampleWeightGrams));
+      setEstMonthlyVolumeKg(
+        draft.estMonthlyVolumeKg !== null
+          ? String(draft.estMonthlyVolumeKg)
+          : '',
+      );
+      setCourier(draft.courier);
+      setNotes(draft.notes || '');
+      setAiDraftResult(result);
+    } catch (err) {
+      setAiError({
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Gagal memproses teks menggunakan layanan AI.',
+        code: err instanceof ApiError ? `HTTP ${err.status}` : 'ERROR',
+      });
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
@@ -153,7 +230,7 @@ export function SampleModal({
   return (
     <div
       className="fixed inset-0 z-50 bg-[#14200B]/45 backdrop-blur-[2px] flex items-center justify-center p-4 animate-backdrop"
-      onClick={() => !saving && onClose()}
+      onClick={() => !saving && !aiLoading && onClose()}
     >
       <div
         className="bg-white w-full max-w-2xl rounded-2xl border border-[#2D5016]/18 modal-elevated max-h-[92vh] overflow-y-auto animate-modal"
@@ -182,6 +259,119 @@ export function SampleModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          {/* AI Assistant Panel (Human-in-the-loop Draft Generator) */}
+          {!editing && (
+            <div className="rounded-2xl border border-[#C9A959]/45 bg-gradient-to-br from-[#FBF8EE] to-[#F5F1E8] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-[#2D5016] text-[#E5C97B] flex items-center justify-center">
+                    <Sparkles className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-bold uppercase tracking-[0.06em] text-[#2D5016]">
+                      Asisten AI · Ekstrak Draf dari Email / WhatsApp Buyer
+                    </h3>
+                    <p className="text-[11.5px] text-[#5E6659]">
+                      Prinsip <strong>Human-in-the-Loop</strong>: AI hanya
+                      mengisi draf form di bawah, tidak otomatis menyimpan ke
+                      database.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  id="btn-ai-example"
+                  onClick={() => setAiRawText(EXAMPLE_BUYER_INQUIRY)}
+                  className="text-[11.5px] font-semibold text-[#8B4513] hover:underline cursor-pointer"
+                >
+                  Isi Contoh Pesan Buyer
+                </button>
+              </div>
+
+              <textarea
+                id="ai-raw-text"
+                rows={3}
+                value={aiRawText}
+                onChange={(e) => setAiRawText(e.target.value)}
+                placeholder="Tempelkan email atau chat WhatsApp permintaan sampel dari buyer luar negeri di sini..."
+                className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-[#2D5016]/22 bg-white focus:outline-none focus:border-[#2D5016] focus:ring-3 focus:ring-[#2D5016]/10 transition-all"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-[#5E6659] tabular-nums">
+                  {aiRawText.length} / 2000 karakter · Endpoint:{' '}
+                  <code className="font-code text-[#8B4513]">
+                    POST /api/ai/parse-sample-request
+                  </code>
+                </span>
+                <button
+                  type="button"
+                  id="btn-ai-parse"
+                  disabled={aiLoading}
+                  onClick={handleGenerateAiDraft}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#8B4513] hover:bg-[#70360E] disabled:opacity-60 text-white text-xs font-semibold tracking-[0.04em] shadow-sm transition-all cursor-pointer"
+                >
+                  {aiLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  {aiLoading ? 'Menganalisis via OpenRouter...' : 'Buat Draf AI'}
+                </button>
+              </div>
+
+              {aiError && (
+                <AlertBanner
+                  tone="error"
+                  title="Layanan AI Tidak Tersedia — Lanjutkan Input Manual"
+                  message={aiError.message}
+                  codeBadge={aiError.code}
+                  onDismiss={() => setAiError(null)}
+                />
+              )}
+
+              {aiDraftResult && (
+                <div
+                  id="ai-draft-banner"
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1.5 ${
+                    aiDraftResult.promptInjectionDetected
+                      ? 'bg-[#FCECE9] border-[#B43C24]/30 text-[#7A2717]'
+                      : 'bg-[#EBF3E6] border-[#2D5016]/25 text-[#1F380F]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-semibold">
+                    {aiDraftResult.promptInjectionDetected ? (
+                      <ShieldAlert className="w-4 h-4 shrink-0 text-[#B43C24]" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-[#2D5016]" />
+                    )}
+                    <span>
+                      {aiDraftResult.promptInjectionDetected
+                        ? 'Pola Prompt Injection Dinetralkan oleh Normalizer Backend'
+                        : `Draf AI berhasil diisi (${aiDraftResult.meta.provider} · ${aiDraftResult.meta.model})`}
+                    </span>
+                  </div>
+                  <p className="leading-relaxed">
+                    <strong>Status: DRAF (Belum Tersimpan).</strong> Periksa
+                    kembali seluruh field di bawah, perbaiki jika perlu, lalu
+                    klik <strong>Simpan Request Sample</strong> untuk menyimpan
+                    ke PostgreSQL.
+                  </p>
+                  {aiDraftResult.warnings.length > 0 && (
+                    <ul className="mt-1 space-y-1 pt-1 border-t border-current/15">
+                      {aiDraftResult.warnings.map((w, idx) => (
+                        <li key={idx} className="flex items-start gap-1.5">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>{w}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {error && (
             <AlertBanner
               tone="error"
@@ -397,6 +587,7 @@ export function SampleModal({
             </button>
             <button
               type="submit"
+              id="btn-save-sample"
               disabled={saving}
               className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-[#2D5016] hover:bg-[#1F380F] active:scale-[0.985] disabled:opacity-60 text-white text-xs font-semibold tracking-[0.06em] uppercase shadow-sm transition-all cursor-pointer"
             >
